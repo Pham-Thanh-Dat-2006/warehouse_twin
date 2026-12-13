@@ -82,14 +82,14 @@ Khi tạo graph ROS2 tiếp theo, đặt SRC=~/warehouse_twin/maps/warehouse_env
 Lidar dùng bản cache local; LaserScan frame_id có dạng robotN/rplidar_link.
 Script tạo graph mặc định đọc map hiện tại và tạo cho 6 xe.
 
-Kiểm tra odom và TF của cả 6 xe (chỉ đọc, không gửi cmd_vel):
+Kiểm tra odom và TF của cả 10 xe (chỉ đọc, không gửi cmd_vel):
 
 ```bash
 source /opt/ros/humble/setup.bash
 /usr/bin/python3 ~/warehouse_twin/tools/check_ros2_fleet.py
 ```
 
-Chu trình mới: xem WAREHOUSE_CYCLES.md. Hai nhóm 3 xe phục vụ kho trữ/lắp ráp
-và kho trữ/đóng gói; mỗi nhóm một xe hoạt động. Khởi động bằng
-`bash ~/warehouse_twin/scripts/run_warehouse_cycles.sh` sau khi dừng bộ chạy SLAM/APF cũ
-và mở lại file ROS2. `../legacy/run_apf.sh`/`../legacy/send_routes.sh` là kịch bản đi ngang cũ.
+Quy trình hiện tại: xem [WAREHOUSE_FLOW.md](WAREHOUSE_FLOW.md). Hệ thống dùng
+10 AGV chia vai trò và hai xe nâng nhập/xuất. Chạy
+`bash ~/warehouse_twin/scripts/run_warehouse_cycles.sh` sau khi Isaac đã Ready và Play.
+Các script SLAM/đi ngang 6 xe trong thư mục `legacy/` đã được loại bỏ.

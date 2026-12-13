@@ -1,5 +1,7 @@
 # Chu trình AGV trong kho
 
+> **Quy trình mặc định mới:** xem [WAREHOUSE_FLOW.md](WAREHOUSE_FLOW.md). Nhà máy mặc định chạy liên tục, AGV chia vai trò, F1 nhập/F0 xuất và dùng hai chuyền mỗi khu; các mô tả hai nhóm 1–3/4–6 và đơn ghép chuyến dưới đây thuộc chế độ `--legacy-cycles`. GS-SLAM chưa dùng.
+
 Bản kiểm chứng này giữ nguyên code APF. Các file trong `~/apf_ws/src` không đổi.
 Chỉ thêm bộ điều phối gọi `set_goal`, khóa chạy cho bridge và adapter tọa độ/lidar.
 
@@ -113,3 +115,10 @@ ghép timestamp lệch 15 ms và từ chối >20 ms, cùng timeout pose của br
 Nguồn đối chiếu: [Isaac Read World Pose](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/py/source/extensions/isaacsim.core.nodes/docs/ogn/OgnIsaacReadWorldPose.html)
 (mô tả/cổng khớp tài liệu SDK 6.1 đã cài) và
 [quy ước LaserScan của ROS 2](https://github.com/ros2/common_interfaces/blob/rolling/sensor_msgs/msg/LaserScan.msg).
+
+
+## Giảm chậm do đổi đích liên tục
+
+Bộ điều phối hiện chia đoạn thẳng thành đích cách nhau tối đa 3 m. Đích trung gian trên cùng đoạn được chuyển sớm, ở khoảng 1 m (điều chỉnh theo chiều dài đoạn); các góc cua vẫn cần tới trong 0,45 m, trạm cuối 0,16 m. Vì APF hiện giảm lực hút trong bán kính 0,6 m, cách này giảm việc liên tục đi vào vùng giảm tốc ở mọi waypoint. Kiểm tra lệch tuyến vẫn dùng đoạn thẳng gốc và ngưỡng 0,75 m; không bỏ qua góc cua.
+
+Không thay thuật toán APF, giới hạn bridge hay dữ liệu lidar. Đây là chỉnh cách gửi đích, chưa phải số đo tăng tốc trên Isaac GUI. Sau khi dừng điều phối, Stop/reset rồi Play Isaac và chạy lại điều phối, cần đo `cmd_vel`, tốc độ pose theo thời gian mô phỏng và RTF trên đoạn thẳng để đánh giá. Không cần build lại USD hoặc APF.

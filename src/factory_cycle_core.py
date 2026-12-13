@@ -10,6 +10,7 @@ class Parcel:
     mode:str='flow'
     processed:set=field(default_factory=set)
     arm:int|None=None
+    batch_id:str|None=None
 
 
 @dataclass
@@ -24,11 +25,21 @@ class Workcell:
 
 
 class BeltLine:
-    def __init__(self,x0,x1,positions,stations=(),speed=.30,transfer=0.):
+    def __init__(self,x0,x1,positions,stations=(),speed=.30,transfer=0.,recycle=True):
         self.x0=x0;self.x1=x1;self.transfer=transfer;self.speed=speed;self.output=0
         self.parcels=[Parcel(i,x,processed={j for j,p in enumerate(stations) if x>p+.01}) for i,x in enumerate(positions)]
         self.arms=[Workcell(j,p,p+.9) for j,p in enumerate(stations)]
         self.time=0.
+        self.recycle=recycle
+
+    def feed(self,batch_id):
+        """Place a declared batch at the inlet only when space is available."""
+        if self.recycle:raise ValueError('Controlled feed requires a finite line')
+        if any(p.mode not in ('idle','outfeed') and abs(p.x-self.x0)<1.35 for p in self.parcels):return False
+        slot=next((p for p in self.parcels if p.mode in ('idle','outfeed')),None)
+        if slot is None:return False
+        slot.x=self.x0;slot.mode='flow';slot.processed.clear();slot.arm=None;slot.batch_id=batch_id
+        return True
 
     def step(self,dt):
         if dt<0:raise ValueError('dt must be nonnegative')
@@ -71,11 +82,16 @@ class BeltLine:
                 item.mode='outfeed';self.output+=1
         # Respawn at the inlet only when the preceding parcel has cleared it.
         for item in self.parcels:
-            if item.mode=='outfeed' and all(other.index==item.index or other.mode not in ('flow','waiting') or abs(other.x-self.x0)>1.35 for other in self.parcels):
+            if self.recycle and item.mode=='outfeed' and all(other.index==item.index or other.mode not in ('flow','waiting') or abs(other.x-self.x0)>1.35 for other in self.parcels):
                 item.x=self.x0;item.mode='flow';item.processed.clear();item.arm=None
 
 
-def create_factory():
+def create_factory(controlled=False):
     assembly=[BeltLine(7,45,[8.3+i*2.8 for i in range(13)],stations=[10.55,20.55,30.55,40.55]) for _ in range(2)]
     packing=[BeltLine(55.5,94.5,[56.8+i*2.8 for i in range(13)],transfer=4.) for _ in range(2)]
-    return assembly+packing
+    lines=assembly+packing
+    if controlled:
+        for line in lines:
+            line.recycle=False
+            for item in line.parcels:item.mode='idle';item.processed.clear()
+    return lines

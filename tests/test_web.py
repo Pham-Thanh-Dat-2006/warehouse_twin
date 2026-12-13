@@ -111,6 +111,15 @@ class Http(unittest.TestCase):
         with self.assertRaises(HTTPError) as cm:self.request('/api/jobs',{},origin='http://other-site.invalid')
         self.assertEqual(cm.exception.code,403);cm.exception.close()
         with self.request('/api/jobs/'+key+'/cancel',{}) as r:self.assertTrue(json.load(r)['ok'])
+    def test_operations_api_and_csv(self):
+        with self.request('/api/operations') as r:
+            data=json.load(r);self.assertEqual(len(data['racks']),40)
+            self.assertEqual(data['all_sessions']['received'],0)
+        with self.request('/api/export/racks.csv') as r:
+            content=r.read().decode('utf-8-sig');self.assertIn('A-01-01',content);self.assertIn('B-05-04',content)
+        with self.request('/api/export/movements.csv') as r:
+            self.assertEqual(r.read().decode('utf-8-sig').strip(),'run_id,batch_id,direction,qty,sim_time')
+
     def test_sse_static_and_path_boundaries(self):
         with self.request('/') as r:self.assertIn('KhoTwin',r.read().decode())
         with self.request('/api/events') as r:

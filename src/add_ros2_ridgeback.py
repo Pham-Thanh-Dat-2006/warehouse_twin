@@ -18,7 +18,7 @@ import omni.usd
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdPhysics
 from isaacsim.sensors.experimental.rtx import Lidar
 
-N = int(os.environ.get("ROBOTS", "6"))
+N = int(os.environ.get("ROBOTS", "10"))
 SRC = os.path.expanduser(os.environ.get("SRC", str(ENVIRONMENT_USD)))
 DST = os.path.expanduser(os.environ.get("DST", str(ROS2_USD)))
 LIN_DAMPING = 2000.0    # N.s/m
@@ -30,7 +30,7 @@ with open(_manifest_path) as _f:
 LIDAR_USD = os.path.expanduser(os.environ.get("LIDAR_USD",
     _asset_manifest.get("assets", {}).get("lidar", "")))
 assert os.path.isfile(LIDAR_USD), "Tai lidar truoc: bash ~/warehouse_twin/scripts/build_warehouse_map.sh --download"
-assert 1 <= N <= 6, "ROBOTS phai tu 1 den 6"
+assert 1 <= N <= 10, "ROBOTS phai tu 1 den 10"
 LIDAR_FRAME = "rplidar_link"
 
 assert os.path.exists(SRC), "Khong thay %s. Tao bang: ROBOT=ridgeback ROBOTS=%d python.sh warehouse.py" % (SRC, N)
@@ -53,6 +53,8 @@ def setup(i):
     CHASSIS = f"{ART}/base_link"
     GRAPH = f"/Warehouse/ROS2_robot{i}"
     assert stage.GetPrimAtPath(ART), f"Khong thay robot tai {ART}"
+    from agv_deck import configure_deck
+    configure_deck(stage, i)
 
     # drive: vi tri -> van toc
     for path, kind in ((f"{ART}/world/dummy_base_prismatic_x_joint", "linear"),
@@ -65,25 +67,15 @@ def setup(i):
         d.CreateDampingAttr(LIN_DAMPING if kind == "linear" else ANG_DAMPING)
     print("DRIVE", NS, "ok")
 
-    # vi tri lidar: mep truoc, tren mat than xe (tinh tu bbox base_link)
-    bp = stage.GetPrimAtPath(CHASSIS)
-    bb = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render]) \
-        .ComputeWorldBound(bp).ComputeAlignedRange()
-    inv = UsdGeom.XformCache(Usd.TimeCode.Default()).GetLocalToWorldTransform(bp).GetInverse()
-    mn, mx = bb.GetMin(), bb.GetMax()
-    cs = [inv.Transform(Gf.Vec3d(x, y, z)) for x in (mn[0], mx[0]) for y in (mn[1], mx[1]) for z in (mn[2], mx[2])]
-    lo = [min(c[k] for c in cs) for k in range(3)]
-    hi = [max(c[k] for c in cs) for k in range(3)]
-    xyz = (hi[0] - 0.05, 0.5 * (lo[1] + hi[1]), hi[2] + 0.02)
-    if os.environ.get("LIDAR_XYZ"):
-        xyz = tuple(float(v) for v in os.environ["LIDAR_XYZ"].split(","))
+    from lidar_mount import mount_lidar
+    xyz = tuple(float(v) for v in os.environ['LIDAR_XYZ'].split(',')) if os.environ.get('LIDAR_XYZ') else None
     LP = f"{CHASSIS}/rplidar"
     if stage.GetPrimAtPath(LP):
         stage.RemovePrim(LP)
     Lidar.create(LP, usd_path=LIDAR_USD)
     for _ in range(5):
         app.update()
-    UsdGeom.XformCommonAPI(stage.GetPrimAtPath(LP)).SetTranslate(Gf.Vec3d(*xyz))
+    xyz = mount_lidar(stage, i, xyz)
     olid = next((p for p in Usd.PrimRange(stage.GetPrimAtPath(LP)) if p.GetTypeName() == "OmniLidar"), None)
     assert olid is not None, "Khong thay OmniLidar duoi " + LP
     print("LIDAR", NS, olid.GetPath(), "vi tri", tuple(round(v, 3) for v in xyz))

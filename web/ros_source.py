@@ -1,4 +1,5 @@
 """Read-only ROS input for the local dashboard; publishes no topics/services."""
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_COUNT,LEFT_IDS,RIGHT_IDS
 import json
 import math
 import threading
@@ -30,7 +31,7 @@ class RosSource:
             try: callback(json.loads(msg.data))
             except (ValueError,TypeError,KeyError) as exc:
                 store.ros_error='Dữ liệu ROS không hợp lệ: '+str(exc)
-        for i in range(1,7):
+        for i in ROBOT_IDS:
             self.subs.append(self.node.create_subscription(Odometry,f'/robot{i}/warehouse_pose',lambda m,i=i:pose(m,i),qos_profile_sensor_data))
             self.subs.append(self.node.create_subscription(LaserScan,f'/robot{i}/scan',lambda m,i=i:store.scan(i),qos_profile_sensor_data))
         self.subs.append(self.node.create_subscription(Clock,'/clock',lambda m:store.update_clock(m.clock.sec+m.clock.nanosec*1e-9),qos_profile_sensor_data))

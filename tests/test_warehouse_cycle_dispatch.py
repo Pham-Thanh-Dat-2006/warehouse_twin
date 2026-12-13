@@ -1,4 +1,5 @@
 """Offline tests of the dispatcher only; no DDS nodes or motor commands created."""
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_IDS,RIGHT_IDS,LEFT_COUNT
 import time
 import json
 from types import SimpleNamespace as S
@@ -17,21 +18,21 @@ def fixture(cls=Cycles):
     n.get_clock=lambda:S(now=lambda:S(nanoseconds=int(clock[0]*1e9)))
     n.get_logger=lambda:S(info=lambda text:logs.append(text),error=lambda text:logs.append(text),warning=lambda text:logs.append(text))
     n.client=S(service_is_ready=lambda:True,call_async=lambda r:(goals.append(r) or Future()))
-    n.groups=[{'robots':[1,2,3],'idx':0},{'robots':[4,5,6],'idx':0}]
+    n.groups=[{'robots':list(LEFT_IDS),'idx':0},{'robots':list(RIGHT_IDS),'idx':0}]
     n.world={i:((x,y,0),time.monotonic(),0) for i,(x,y) in enumerate(STARTS,1)}
-    n.scans={i:time.monotonic() for i in range(1,7)}
+    n.scans={i:time.monotonic() for i in ROBOT_IDS}
     n.tf_seen_at=dict(n.scans);n.active={};n.started=False;n.fault=None
-    n.seen={(i,stream):(int(clock[0]*1e9),time.monotonic()) for i in range(1,7)
+    n.seen={(i,stream):(int(clock[0]*1e9),time.monotonic()) for i in ROBOT_IDS
             for stream in ('world','odom','pair','scan')}
     n.stale_since=None;n.stale_description=None;n.resume_after=0.;n.match_skew={}
     n.started_at=time.monotonic()-3;n.ready_since=time.monotonic()-3
     n.last_sim=100.;n.last_sim_wall=time.monotonic()
-    n.loads={i:False for i in range(1,7)}
-    n.deliveries={'assembly':0,'packing':0};n.completed={i:0 for i in range(1,7)}
+    n.loads={i:False for i in ROBOT_IDS}
+    n.deliveries={'assembly':0,'packing':0};n.completed={i:0 for i in ROBOT_IDS}
     n.factory_messages=[];n.factory_state_at=0.
     n.factory_pub=S(publish=lambda msg:n.factory_messages.append(json.loads(msg.data)))
     n.factory_alive=False;n.factory_heartbeat_at=0.
-    enabled={};n.gates={i:S(publish=lambda msg,i=i:enabled.__setitem__(i,msg.data)) for i in range(1,7)}
+    enabled={};n.gates={i:S(publish=lambda msg,i=i:enabled.__setitem__(i,msg.data)) for i in ROBOT_IDS}
     return n,clock,logs,goals,enabled
 
 n,clock,logs,goals,enabled=fixture()
@@ -41,7 +42,7 @@ for tick in range(6000):
         if enabled.get(i) and state['goal'] is not None:
             x,y=state['points'][state['index']]
             n.world[i]=((x,y,0),time.monotonic(),0)
-    for i in range(1,7):
+    for i in ROBOT_IDS:
         n.world[i]=(n.world[i][0],time.monotonic(),0)
         n.scans[i]=n.tf_seen_at[i]=time.monotonic()
         for stream in ('world','odom','pair','scan'):
@@ -49,16 +50,16 @@ for tick in range(6000):
     n.tick()
     assert n.fault is None,n.fault
     assert sum(enabled.values())<=2
-    assert sum(enabled.get(i,False) for i in (1,2,3))<=1
-    assert sum(enabled.get(i,False) for i in (4,5,6))<=1
-    completed={i for i in range(1,7) if any(text.startswith(f'robot{i}: cycle done') for text in logs)}
-    if len(completed)==6:break
-else:raise AssertionError('Not all 6 robots completed a simulated dispatcher round')
-assert {r.robot_namespace for r in goals}=={f'robot{i}' for i in range(1,7)}
+    assert sum(enabled.get(i,False) for i in LEFT_IDS)<=1
+    assert sum(enabled.get(i,False) for i in RIGHT_IDS)<=1
+    completed={i for i in ROBOT_IDS if any(text.startswith(f'robot{i}: cycle done') for text in logs)}
+    if len(completed)==FLEET_SIZE:break
+else:raise AssertionError('Not all 10 robots completed a simulated dispatcher round')
+assert {r.robot_namespace for r in goals}=={f'robot{i}' for i in ROBOT_IDS}
 assert any('pickup' in text for text in logs) and any('drop' in text for text in logs)
-assert all(n.completed[i]>=1 for i in range(1,7)),n.completed
-for name,ids in (('assembly',(1,2,3)),('packing',(4,5,6))):
-    assert n.deliveries[name]>=3,n.deliveries
+assert all(n.completed[i]>=1 for i in ROBOT_IDS),n.completed
+for name,ids in (('assembly',LEFT_IDS),('packing',RIGHT_IDS)):
+    assert n.deliveries[name]>=len(ids),n.deliveries
     assert sum(n.completed[i] for i in ids)<=n.deliveries[name]<=sum(n.completed[i] for i in ids)+1
 n.publish_factory(force=True)
 assert n.factory_messages[-1]['deliveries']==n.deliveries
@@ -79,6 +80,7 @@ for key in n.seen:n.seen[key]=(int(clock[0]*1e9),time.monotonic())
 n.tick();n.publish_factory(force=True)
 assert not n.factory_messages[-1]['robots']['1']['loaded']
 assert n.factory_messages[-1]['deliveries']['assembly']==1
+assert n.factory_messages[-1]['robots']['1']['delivered']==1
 assert n.factory_messages[-1]['robots']['1']['phase']=='park'
 print('PASS: cargo appears after pickup dwell, disappears after drop dwell, delivery counted once')
 
@@ -133,7 +135,7 @@ assert n.fault and 'robot2/pair' in n.fault and not any(enabled.values())
 print('PASS: persistent paired-data loss still stops all robots')
 
 # Slow real-time factor: 1.1 real seconds but only 0.11 simulated seconds is valid.
-seen={(i,stream):(int(99.89*1e9),198.9) for i in range(1,7)
+seen={(i,stream):(int(99.89*1e9),198.9) for i in ROBOT_IDS
       for stream in ('world','odom','pair','scan')}
 assert not freshness_issues(seen,100.,200.)
 assert freshness_issues(seen,100.7,200.)
@@ -146,7 +148,7 @@ print('PASS: separate simulation/wall timeouts and bounded 20ms pose pairing')
 # Exercise the actual pose callbacks, not only the timestamp helper.
 from nav_msgs.msg import Odometry
 n,clock,logs,_,_=fixture()
-n.pairs={i:({}, {}) for i in range(1,7)}
+n.pairs={i:({}, {}) for i in ROBOT_IDS}
 n.seen.pop((1,'pair'))
 sent=[];n.br=S(sendTransform=sent.append)
 def pose_msg(ns,x,y):
@@ -187,3 +189,45 @@ assert bridge_case(.8,.1)==(0.,0.,0.)
 assert bridge_case(.1,3.1)==(0.,0.,0.)
 assert bridge_case(.1,.1,False)==(0.,0.,0.)
 print('PASS: bridge tolerates slow RTF but rejects old simulation poses, transport loss and closed gate')
+
+# New finite mode uses the actual dispatcher callbacks and actual belt model.
+from warehouse_flow import WarehouseFlow
+from factory_process import FactoryProcess
+FlowCycles=make_cycle_node(S(dwell=.2,pipeline=True,require_factory=True))
+n,clock,logs,goals,enabled=fixture(FlowCycles)
+n.run_id='offline-six-step';n.flow=WarehouseFlow(n.run_id,FLEET_SIZE)
+n.flow_sim=None;n.process_at=0.;n.process_runtime=None
+process=FactoryProcess(n.run_id)
+peak_grants=0;peak_assigned=0;early_parallel=False
+for tick in range(40000):
+    clock[0]+=.2
+    n.factory_heartbeat(S(data=True))
+    process.sync(n.flow.snapshot());process.step(.2)
+    n.production_feedback(S(data=json.dumps({'version':1,'runtime_id':'test-runtime','process':process.snapshot()})))
+    for i,state in n.active.items():
+        if tick%10==0 and enabled.get(i) and state['goal'] is not None:
+            x,y=state['points'][state['index']]
+            n.world[i]=((x,y,0),time.monotonic(),0)
+    for i in ROBOT_IDS:
+        for stream in ('world','odom','pair','scan'):
+            n.seen[i,stream]=(int(clock[0]*1e9),time.monotonic())
+    n.tick()
+    assert n.fault is None,n.fault
+    peak_grants=max(peak_grants,sum(enabled.values()));peak_assigned=max(peak_assigned,len(n.active))
+    if not any(line.output for line in process.lines) and enabled.get(1) and enabled.get(RIGHT_IDS[0]):early_parallel=True
+    assert sum(enabled.values())<=FLEET_SIZE
+    assert sum(n.flow.snapshot()['stock'].values())==FLEET_SIZE
+    if n.flow.snapshot()['finished'] and not n.active and n.forklift.task is None:break
+else:raise AssertionError('Six-step dispatcher did not finish')
+assert early_parallel,'Both feeders must be granted before the first production completion (left 1/right 6)'
+assert peak_grants>=2,(peak_grants,peak_assigned)
+assert peak_assigned>=3,peak_assigned
+assert all(v>0 for v in n.completed.values()),n.completed
+assert [line.output for line in process.lines]==[5,5,5,5]
+n.publish_factory(force=True)
+assert n.factory_messages[-1]['flow']['shipped']==FLEET_SIZE
+n.process_at=time.monotonic()-4;n.tick()
+assert not any(enabled.values()),'Stale finite production data did not close gates'
+n.production_feedback(S(data=json.dumps({'version':1,'runtime_id':'restarted-runtime','process':process.snapshot()})))
+assert n.fault and 'restarted' in n.fault
+print('PASS: actual six-step dispatcher + finite belts ship all 10 lots; concurrent disjoint AGVs; FIFO reservations; stale telemetry/runtime restart stop gates')

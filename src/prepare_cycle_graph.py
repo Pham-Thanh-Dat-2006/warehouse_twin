@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Author world-pose graph ports and paint cyclic route guides in USD."""
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_COUNT,LEFT_IDS,RIGHT_IDS
 from pathlib import Path
 from project_paths import ROS2_USD, ENVIRONMENT_USD
 from pxr import Usd,Sdf,UsdGeom,Gf
@@ -16,11 +17,11 @@ def mark_cycle_roads(stage):
     root='/Warehouse/Zones/CycleRoads'
     if stage.GetPrimAtPath(root):stage.RemovePrim(root)
     seen=set();idx=0
-    for robot in range(1,7):
-        color=(.04,.45,.85) if robot<=3 else (.08,.65,.32)
+    for robot in ROBOT_IDS:
+        color=(.04,.45,.85) if robot<=LEFT_COUNT else (.08,.65,.32)
         for _,points in mission(robot):
             for a,b in zip(points,points[1:]):
-                key=(robot<=3,tuple(a),tuple(b))
+                key=(robot<=LEFT_COUNT,tuple(a),tuple(b))
                 if key in seen:continue
                 seen.add(key)
                 length=math.hypot(b[0]-a[0],b[1]-a[1])
@@ -49,7 +50,7 @@ def mark_cycle_roads(stage):
 
 
 def add_world_pose(s):
-    for i in range(1,7):
+    for i in ROBOT_IDS:
         g=f'/Warehouse/ROS2_robot{i}'
         assert s.GetPrimAtPath(g+'/OdomPub')
         chassis=f'/Warehouse/Robots/Ridgeback_{i:02d}/ridgeback/base_link'
@@ -77,7 +78,7 @@ def main():
     add_world_pose(s)
     mark_cycle_roads(s)
     s.GetRootLayer().Save(force=True)
-    for i in range(1,7):
+    for i in ROBOT_IDS:
         g=f'/Warehouse/ROS2_robot{i}'
         assert s.GetPrimAtPath(g+'/WorldPose').GetRelationship('inputs:prim').GetTargets()
         assert s.GetPrimAtPath(g+'/WorldPosePub').GetAttribute('inputs:topicName').Get()=='warehouse_pose'

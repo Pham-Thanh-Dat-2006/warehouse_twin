@@ -12,6 +12,10 @@ bash scripts/run_web.sh --demo
 
 Open http://127.0.0.1:8080. Demo data is temporary and separate from operational inventory.
 
+## Default workflow
+
+The default dispatcher uses the [continuous role-based workflow](WAREHOUSE_FLOW.md); ordinary SKU transfer orders remain a separate legacy feature.
+
 ## Full simulation
 
 The development environment uses Ubuntu, Isaac Sim 6.1, ROS 2 Humble, NVIDIA RTX hardware and a separately built APF workspace at `~/apf_ws`. The external APF controller is not included in this repository; full AGV navigation requires the `multibot_controller` package, its `set_goal` service and configuration documented in the source scripts. There is no public download URL recorded for that workspace.
@@ -46,7 +50,7 @@ Scripts contain assumptions about the original workstation. Follow [local operat
 
 ## Performance
 
-The launcher defaults to `--quality fast` (RaytracedLighting, 960 × 540). Use `--quality quality` for Isaac's default realtime path tracing. Renderer changes require a restart. Simulation speed depends on RTF as well as AGV velocity; the current scene has six RTX lidars. A measured development session had RTF around 0.23; performance is not guaranteed on other machines.
+The launcher defaults to `--quality quality` (Isaac's original RealTimePathTracing, 1280 × 720) and keeps the Isaac GUI and all 10 RTX lidars. Optional `--quality turbo` selects RaytracedLighting at 640 × 360; `--quality fast` uses 960 × 540. `--quality minimal` is experimental and can degrade materials and image quality. Renderer changes require a restart. Simulation speed depends on RTF as well as AGV velocity. The LiDAR mount fix restored approximately 1 m/s during a measured straight segment; RTF remained around 0.26. See [performance measurement](FACTORY_LIVE.md#đo-tốc-độ-và-kiểm-tra-lidar) for the conditions and limitations.
 
 ## Checks
 

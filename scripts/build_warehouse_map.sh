@@ -13,7 +13,7 @@ if [[ ${1:-} == --verify ]]; then
 fi
 export USD_ONLY=1
 export ENV_ONLY=${ENV_ONLY:-0}
-export ROBOTS=${ROBOTS:-6}
+export ROBOTS=${ROBOTS:-10}
 export OUTPUT=${OUTPUT:-$project_dir/maps/warehouse_environment_models.usd}
 "$isaac_dir/python.sh" "$project_dir/src/warehouse.py"
 if [[ ${LITE:-0} != 1 && ${ASSET_MODE:-models} == models ]]; then

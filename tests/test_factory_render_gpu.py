@@ -3,6 +3,7 @@
 Run with ROS_DOMAIN_ID=171 and the Isaac python.sh. No cmd_vel/joint commands
 are published; an extra camera render product exercises the full scene.
 """
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_IDS,RIGHT_IDS,LEFT_COUNT
 import argparse
 import os
 import sys
@@ -60,12 +61,12 @@ try:
     node = Node('factory_render_soak',context=context)
     executor = SingleThreadedExecutor(context=context)
     executor.add_node(node)
-    counts = {(i,kind):0 for i in range(1,7) for kind in ('scan','odom')}
+    counts = {(i,kind):0 for i in ROBOT_IDS for kind in ('scan','odom')}
     def receive(key):
         def callback(msg):counts[key]+=1
         return callback
     subscriptions = []
-    for i in range(1,7):
+    for i in ROBOT_IDS:
         for kind,typ in (('scan',LaserScan),('odom',Odometry)):
             subscriptions.append(node.create_subscription(typ,f'/robot{i}/{kind}',receive((i,kind)),qos_profile_sensor_data))
     timeline = omni.timeline.get_timeline_interface()
@@ -81,7 +82,7 @@ try:
         if time.monotonic()-last_report >= 30:
             products = sum(p.IsA(UsdRender.Product) for p in stage.Traverse())
             products_max = max(products_max,products)
-            assert products <= 14, f'Render products growing: {products}'
+            assert products <= FLEET_SIZE+2, f'Render products growing: {products}'
             assert not driver.failed
             cache=UsdGeom.BBoxCache(Usd.TimeCode.Default(),['default','render'])
             for i,line in enumerate(driver.lines):
@@ -91,7 +92,7 @@ try:
                     top=support_height(driver.belts[i],parcel.x,mover.size[0]/2)
                     assert abs(bottom-top-CONTACT_GAP)<.005,(i,parcel.index,bottom,top)
             print(f'[RENDER SOAK] wall={time.monotonic()-started:.1f}s physics={driver.sim_time:.1f}s '
-                  f'products={products} scans={[counts[i,"scan"] for i in range(1,7)]} '
+                  f'products={products} scans={[counts[i,"scan"] for i in ROBOT_IDS]} '
                   f'arm_cycles={sum(a.cycles for line in driver.lines for a in line.arms)}',flush=True)
             last_report = time.monotonic()
     assert all(v>10 for v in counts.values()), counts
@@ -104,7 +105,7 @@ try:
         assert image.size>0,'No rendered RGB image'
         Image.fromarray(image).save(args.screenshot)
         print('PASS: rendered carton contact close-up saved to '+args.screenshot,flush=True)
-    print(f'PASS: complete warehouse, 6 odom + 6 RTX scan streams, 8 moving arms, conveyor outputs; '
+    print(f'PASS: complete warehouse, 10 odom + 10 RTX scan streams, 8 moving arms, conveyor outputs; '
           f'{time.monotonic()-started:.1f}s wall soak, {driver.sim_time:.1f}s physics; '
           f'max render products={products_max}; no control messages published',flush=True)
     timeline.stop()

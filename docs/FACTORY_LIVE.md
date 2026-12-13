@@ -1,9 +1,16 @@
 # Nhà máy hoạt động trong Isaac
 
+> **AGV chở hàng hiện tại:** đã bỏ tay UR5 khỏi 10 AGV, gồm cả link/khớp vật lý. Khay rộng 86 × 70 cm, thùng khoảng 80 × 64 × 65 cm đặt giữa xe. Web 3D dùng cùng kích thước thùng. Các mô tả tay gập phía dưới ghi lại cấu hình trước đây; 8 tay Comau tại dây chuyền vẫn hoạt động.
+
+> **Quy trình mặc định mới:** xem [WAREHOUSE_FLOW.md](WAREHOUSE_FLOW.md). Nhà máy mặc định chạy liên tục, AGV chia vai trò, F1 nhập/F0 xuất và dùng hai chuyền mỗi khu; các mô tả hai nhóm 1–3/4–6 và đơn ghép chuyến dưới đây thuộc chế độ `--legacy-cycles`. GS-SLAM chưa dùng.
+
 Chế độ mô phỏng theo kịch bản: thùng chạy trên 4 tuyến băng chuyền, 8 tay Comau
 N220-27 gắp/nhấc/đặt bằng đầu hút bổ sung, AGV hiện hàng sau khi nhận và ẩn hàng
-sau khi giao. Hai nhóm AGV vẫn chạy lần lượt từng xe như bản kiểm chứng tuyến.
-UR5 trên AGV giữ nguyên tư thế. APF trong `~/apf_ws/src` không sửa.
+sau khi giao. AGV chia vai trò nhập kệ, cấp liệu, chuyển công đoạn và tập kết; mặc định chạy liên tục.
+AGV đã bỏ tay UR5 để chừa toàn bộ mặt khay chở hàng.
+APF trong `~/apf_ws/src` không sửa.
+
+> Launcher hiện mặc định cho băng chuyền có hàng và tay máy chạy minh họa liên tục khi Play, độc lập với trạng thái chờ AGV. Web đếm chuyến giao AGV riêng; dùng `--linked-animation` để khôi phục animation bám theo lô. Xem [quy trình và bộ đếm](WAREHOUSE_FLOW.md).
 
 ## Chạy
 
@@ -17,7 +24,7 @@ bash ~/warehouse_twin/scripts/run_factory_live.sh
 
 Script tạo hai file runtime dùng chung model trong `maps/`, rồi mở
 `warehouse_factory_runtime.usda` (tham chiếu `warehouse_ros2_ridgeback.usd`), nạp chuyển động rồi in
-`[FACTORY] Ready: 4 conveyors, 8 Comau pick/place workcells, 6 AGV load displays`.
+`[FACTORY] Ready: 4 conveyors, 8 Comau pick/place workcells, 10 AGV load displays`.
 Bản launcher chọn camera `/Warehouse/Camera` nhìn toàn kho trong session tạm.
 Các dòng `[FACTORY LOAD]` báo đã mở USD, chọn camera, chờ tài nguyên và nạp
 animation/ROS. Chờ tài nguyên nền tối đa 30 giây kể từ khi bắt đầu vòng chờ;
@@ -25,13 +32,93 @@ nếu texture vẫn đang tải, launcher tiếp tục nạp runtime trên USD �
 Giới hạn này không tính thời gian khởi động Isaac hoặc thời gian xử lý một frame.
 Bấm **Play**. Trước khi có bộ điều phối, dây chuyền chạy xem trước (`mode=preview`).
 
-Launcher mặc định dùng profile `fast`: RaytracedLighting, viewport 960 × 540,
-một GPU; giảm tải render so với mặc định RealTimePathTracing 1280 × 720 của
-Isaac 6.1. Không thay timestep vật lý, lidar, tuyến hoặc thuật toán APF.
-Chất lượng hiển thị cũ: `bash scripts/run_factory_live.sh --quality quality`.
-Chọn lại chế độ nhanh: `bash scripts/run_factory_live.sh --quality fast`.
+Launcher mặc định dùng profile `quality`: RealTimePathTracing và cấu hình hiển
+thị gốc của Isaac, 1280 × 720. Giữ giao diện 3D và 10 LiDAR RTX. Chế độ
+`--quality minimal` (Textured Diffuse, 640 × 360) chỉ là tùy chọn thử nghiệm:
+đã phát đủ 10 stream scan/pose nhưng người dùng báo hình ảnh bị vỡ, nên không
+dùng làm mặc định. Chế độ này không cải thiện RTF rõ rệt trong lần đo.
+Phiên thử RaytracedLighting từng gặp `Out of resource descriptors`.
+Không thay timestep vật lý, tuyến hoặc thuật toán APF khi đổi profile.
+Chạy chất lượng gốc: `bash scripts/run_factory_live.sh --quality quality`.
+Các lựa chọn RaytracedLighting: `--quality turbo` (640 × 360) hoặc `--quality fast`
+(960 × 540). Launcher áp dụng lại profile sau khi mở USD, để cấu hình cảnh
+không thay thế cấu hình render đã chọn.
 Cần đóng phiên Isaac cũ và chạy lại launcher để áp dụng. Mức cải thiện RTF
 phải đo trên phiên thực tế, không suy ra trực tiếp từ độ phân giải.
+
+### Đo tốc độ và kiểm tra LiDAR
+
+```bash
+source /opt/ros/humble/setup.bash
+python3 ~/warehouse_twin/tools/measure_agv_performance.py --seconds 20
+```
+
+Công cụ chỉ đọc topic của cả 10 xe: RTF, lệnh APF, lệnh bridge, tỷ lệ mở
+khóa chạy, khoảng cách LiDAR nhỏ nhất và tốc độ suy ra từ pose theo thời gian
+mô phỏng. `actual_wall_mps_estimate` ước lượng tốc độ nhìn thấy theo thời gian
+thực; trung bình có tính cả lúc xe dừng/chờ/quay trong khoảng đo.
+
+Bản sửa LiDAR cập nhật translate op trực tiếp trên stack có quaternion:
+`XformCommonAPI.SetTranslate` trước đây không đặt được vị trí trên asset này,
+khiến cảm biến ở gốc thân sát nền và thường xuyên nhận điểm gần 0,4 m.
+Scanner hiện ở góc trước-phải, nằm hoàn toàn trong hình chiếu thân xe, trên mặt
+thân 0,04 m và dưới khay hàng; TF được cập nhật cùng vị trí. Bản sửa đầu tiên
+từng đặt scanner nhô trước xe 0,20 m; bố trí đó đã được thay bằng bố trí gọn này.
+Launcher áp dụng trong runtime overlay,
+không ghi đè USD nguồn, không bỏ các điểm vật cản bằng bộ lọc khoảng cách.
+Sinh lại graph ROS cũng dùng chung hàm đặt LiDAR. Khởi động lại launcher và
+chu trình AGV để áp dụng cho phiên cũ.
+
+Kết quả đo trực tiếp ngày 2026-11-03: trước sửa, xe 1 trung bình 0,129 m/s,
+xe 6 là 0,229 m/s; min scan của cả 10 xe khoảng 0,4 m. Sau sửa, một cửa sổ
+20 giây khi xe 1 chạy thẳng cho 0,994 m/s theo pose, lệnh APF trung bình
+1,000 m/s, lệnh bridge 0,968 m/s. RTF vẫn 0,258, tương ứng khoảng 0,256 m/s
+theo thời gian thực. Đây là hai khoảng đo trong quy trình, không phải benchmark
+cùng đoạn đường; kết quả không áp dụng cho đoạn quay, dừng trạm hoặc chờ đường.
+Vẫn còn giới hạn hiệu năng toàn cảnh; bản sửa không đưa RTF lên 1,0.
+
+### Bố trí mặt AGV
+
+`src/agv_deck.py` dùng chung cho builder và runtime overlay:
+
+- Bỏ toàn bộ link và khớp UR5 khỏi cả hiển thị lẫn PhysX; giữ ba khớp điều
+  khiển di chuyển X/Y/yaw và graph ROS2.
+- Khay giữa xe rộng 86 × 70 cm, mặt khay cao 0,395 m theo `base_link`.
+- Thùng tham chiếu được chuẩn hóa kích thước khoảng 80 × 64 × 65 cm;
+  đáy tại `(0, 0, 0.40)`, cách mặt khay 5 mm, hiện/ẩn theo nhận/giao.
+- LiDAR ở khoảng `(0.351, -0.302, 0.341)`, nằm dưới mặt khay và thùng.
+  Không lọc bỏ vật cản gần. Kích thước thân xe và tuyến đường không đổi.
+- Web 3D bỏ tay trên AGV, tăng thùng cùng kích thước và đặt giữa khay.
+  Tám tay Comau ở khu sản xuất vẫn hoạt động.
+- Hàng và khay chỉ minh họa tải; chưa bổ sung khối lượng hay gắp bằng tiếp xúc.
+  Runtime không ghi đè bản đồ USD nguồn.
+
+Kiểm tra USD 10 xe bằng `tests/test_lidar_mount.py`: khớp tay không còn hoạt
+động, còn ba khớp lái, thùng nằm trong khay và phía trên mặt quét.
+Kiểm tra riêng một xe bằng PhysX/RTX trên ROS domain 171:
+
+```bash
+bash scripts/test_project.sh --agv-deck
+```
+
+Đóng bộ điều phối cũ trước, đóng hẳn Isaac, mở lại launcher rồi Play và chạy
+lại điều phối. Tải lại web để nhận mẫu xe không tay gắp.
+
+Kiểm thử PhysX/RTX riêng một xe với cấu hình không tay đã đạt: còn 3 DOF,
+xe chạy thẳng/đi ngang/quay/phanh và Stop/Play; khay/thùng bám theo thân
+(sai lệch tương đối dưới 0,1 mm). Trong cảnh thử có tường cách 3 m,
+min scan không tải/có tải khoảng 2,529/2,527 m; vật cản thử ở gần được
+phát hiện tại 0,474 m. Đây là kiểm thử một xe, không phải benchmark RTF toàn kho.
+Kiểm thử Chrome web demo 10 xe, hai xe nâng, desktop/mobile đạt, không có lỗi JS.
+
+#### Kết quả lịch sử với cấu hình tay gập
+
+Kiểm chứng GPU riêng một xe ngày 2026-11-03: tay giữ các góc đặt với sai số
+dưới 0,01 độ; min scan khoảng 0,579 m khi không hàng và 0,581 m khi có hàng.
+Một vật cản ngoài vẫn được nhận ở 0,474 m. Sau sửa lỗi session layer, cả sáu
+link tay theo thân xe khi chạy/quay/phanh, sai lệch vị trí tương đối tối đa
+khoảng 0,1 mm trong bài thử. Đây là thử nghiệm riêng một xe, không thay thế
+chạy bền cả đội 10 xe trong kho.
 
 3. Terminal thứ hai:
 
@@ -179,3 +266,26 @@ nguyên nhân có thể gây hết descriptor khi chạy dài hơn.
 - `warehouse_cycles.py`: phát `/warehouse/factory_state`, nhận
   `/warehouse/factory_heartbeat`; `run_warehouse_cycles.sh` bật kiểm tra bằng
   `WAREHOUSE_FACTORY=1`.
+
+## Hoàn thiện ngoại hình AGV — bước 1
+
+`agv_appearance.py` gắn panel màu, dải phản quang, đèn báo và nhãn thùng.
+Bảng dán số trên thân đã được bỏ theo yêu cầu; nhãn AGV trên bản đồ web vẫn giữ. Màu nhiệm vụ: 01–02 xanh ngọc (nhập kệ), 03–05
+xanh dương (cấp sản xuất), 06–08 tím (chuyển đóng gói), 09–10 cam (xuất hàng).
+
+Đèn trắng: chờ nhiệm vụ; xanh dương: đang làm nhiệm vụ; xanh lá: mang hàng;
+vàng: đang giữ/nhường đường; đỏ: bộ điều phối hoặc runtime báo lỗi. Đây là
+màu vật liệu phát sáng, không thêm đèn chiếu hoặc thay đổi điều khiển AGV.
+Trạng thái giữ/nhường đường và lỗi được ưu tiên hơn trạng thái mang hàng.
+
+Thùng có băng keo, mũi tên hướng lên và nhãn `SIM-RAW`/`SIM-FG` đổi theo
+nhiệm vụ cấp liệu hoặc vận chuyển thành phẩm. Toàn bộ chi tiết nhãn ẩn cùng
+thùng khi xe giao hàng xong. Không thêm collider/rigid body, không đổi thân
+xe hoặc khay hàng. Web 3D dùng cùng màu nhóm và nhãn SKU, không dán số lên thân xe.
+
+Mesh chữ được tạo sẵn trong `config/agv_label_meshes.json`; runtime không cần
+font hoặc thư viện vẽ. Có thể sinh lại bằng `tools/build_agv_labels.py`.
+Kiểm tra USD bằng `tests/test_agv_appearance.py`; kiểm tra PhysX/RTX qua
+`bash scripts/test_project.sh --agv-deck`.
+
+[Ảnh bản thử trước khi bỏ bảng dán số](diagrams/agv_cargo_finish.png)

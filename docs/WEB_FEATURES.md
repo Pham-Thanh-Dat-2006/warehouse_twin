@@ -1,5 +1,7 @@
 # Chức năng web KhoTwin hiện có
 
+> **Quy trình mặc định mới:** xem [WAREHOUSE_FLOW.md](WAREHOUSE_FLOW.md). Nhà máy mặc định chạy liên tục, AGV chia vai trò, F1 nhập/F0 xuất và dùng hai chuyền mỗi khu; các mô tả hai nhóm 1–3/4–6 và đơn ghép chuyến dưới đây thuộc chế độ `--legacy-cycles`. GS-SLAM chưa dùng.
+
 Bản ghi ngày **30/10/2026**, đối chiếu giao diện và mã nguồn hiện tại.
 Web chạy trên PC Isaac, địa chỉ mặc định `http://localhost:8080`.
 
@@ -109,3 +111,19 @@ Danh sách đơn hiển thị/xuất tối đa **500 chuyến gần nhất**; nh
 Nguồn đối chiếu: `web/public/index.html`, `app.js`, `twin3d.js`,
 `web/model.py`, `ros_source.py`, `server.py`, `demo_source.py`.
 Xem [hướng dẫn chạy và kiểm chứng](WEB_DASHBOARD.md) để biết chi tiết kỹ thuật.
+
+## Thống kê nhập / xuất và kệ hàng
+
+- **Nhập / xuất**: số lô đã được F1 giao vào kho, số lô F0 đã giao lên xe tải,
+  tồn trong nhà máy và tổng đang lưu trên kệ. Tồn đầu kỳ tách khỏi hàng nhập.
+- Biểu đồ theo thời gian mô phỏng, bộ lọc nhập/xuất, 60 sự kiện gần nhất và
+  xuất CSV toàn bộ sự kiện đã lưu. Tổng nhiều phiên lấy từ snapshot của từng
+  phiên, không cộng lặp khi nhận lại ROS/SSE. Mất lịch sử được ghi chú rõ.
+- **Kệ hàng**: 40 địa chỉ `A/B-hàng-kệ`, trong đó 28 vị trí đang khai thác theo
+  navigation hiện tại. Tìm theo mã kệ/mã lô, lọc cụm và trạng thái; chọn kệ để
+  xem các lô, lượng khả dụng, giữ chỗ, chờ nhập, AGV và tọa độ bàn giao.
+- Chưa có dữ liệu từng tầng/ô hoặc tải trọng tối đa nên không hiển thị phần
+  trăm đầy. Thùng trang trí USD không cộng vào tồn. SKU khai báo trong mục
+  **Hàng hóa** vẫn là sổ riêng với lô `SIM-RAW`/`SIM-FG` của mô phỏng.
+- API chỉ đọc: `/api/operations`, `/api/export/movements.csv`,
+  `/api/export/racks.csv`. Khởi động lại web sau khi cập nhật backend.

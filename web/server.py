@@ -30,6 +30,14 @@ def make_server(store,host='127.0.0.1',port=8080):
             try:
                 if path=='/api/state':return self.reply(200,store.snapshot())
                 if path=='/api/geometry':return self.reply(200,store.geometry())
+                if path=='/api/operations':return self.reply(200,store.operations())
+                if path in ('/api/export/movements.csv','/api/export/racks.csv'):
+                    if path.endswith('movements.csv'):
+                        fields=('run_id','batch_id','direction','qty','sim_time');rows=store.movement_export()
+                    else:
+                        fields=('address','id','side','enabled','status','stored','reserved','available','incoming');rows=store.operations()['racks']
+                    out=io.StringIO();writer=csv.DictWriter(out,fieldnames=fields,extrasaction='ignore');writer.writeheader();writer.writerows(rows)
+                    return self.reply(200,('\ufeff'+out.getvalue()).encode('utf-8'),'text/csv; charset=utf-8')
                 if path.startswith('/api/jobs/'):
                     return self.reply(200,store.detail(path.removeprefix('/api/jobs/')))
                 if path=='/api/events':return self.stream()

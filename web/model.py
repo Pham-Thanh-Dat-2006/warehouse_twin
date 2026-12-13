@@ -1,4 +1,5 @@
 """Warehouse read model and persistent inventory. No ROS commands are published."""
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_COUNT,LEFT_IDS,RIGHT_IDS
 import json
 import math
 import re
@@ -8,7 +9,8 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timezone
-from warehouse_routes import STARTS, mission
+from warehouse_routes import STARTS, mission, FLOW_ROBOTS, flow_mission
+from warehouse_flow import STAGES
 from project_paths import CONFIG_DIR
 
 LOCATIONS = {
@@ -45,6 +47,9 @@ class Warehouse:
         self.db.execute('PRAGMA journal_mode=WAL')
         self.db.execute('PRAGMA foreign_keys=ON')
         self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS agv_deliveries(run_id TEXT NOT NULL, robot INTEGER NOT NULL, delivered INTEGER NOT NULL CHECK(delivered>=0), PRIMARY KEY(run_id,robot));
+            CREATE TABLE IF NOT EXISTS flow_runs(run_id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, last_seq INTEGER NOT NULL, status TEXT NOT NULL, updated TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS flow_events(run_id TEXT NOT NULL, seq INTEGER NOT NULL, batch_id TEXT NOT NULL, stage TEXT NOT NULL, sim_time REAL NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(run_id,seq));
             CREATE TABLE IF NOT EXISTS skus(sku TEXT PRIMARY KEY, name TEXT NOT NULL, unit TEXT NOT NULL, minimum INTEGER NOT NULL DEFAULT 0);
             CREATE TABLE IF NOT EXISTS stock(sku TEXT REFERENCES skus(sku), location TEXT, qty INTEGER NOT NULL CHECK(qty>=0), PRIMARY KEY(sku,location));
             CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, sku TEXT REFERENCES skus(sku), qty INTEGER, source TEXT, destination TEXT,
@@ -56,11 +61,17 @@ class Warehouse:
         ''')
         self.demo = demo
         self.started = time.monotonic()
-        self.fleet = {i: {'id': i, 'name': f'AGV-{i:02}', 'group': 'assembly' if i <= 3 else 'packing',
+        self.fleet = {i: {'id': i, 'name': f'AGV-{i:02}', 'group': 'assembly' if i <= LEFT_COUNT else 'packing',
                          'pose': None, 'pose_at': None, 'pose_stamp': None, 'speed': None,
                          'trail': deque(maxlen=160), 'distance': 0., 'scan_at': None,
                          'phase': None, 'loaded': None, 'active': False, 'completed': 0,
-                         'trip_key': None, 'phase_at': None, 'at_station': False} for i in range(1, 7)}
+                         'trip_key': None, 'phase_at': None, 'at_station': False} for i in ROBOT_IDS}
+        for i,f in self.fleet.items():
+            f['delivered_run']=None
+            f['delivered_total']=self.db.execute('SELECT COALESCE(SUM(delivered),0) FROM agv_deliveries WHERE robot=?',(i,)).fetchone()[0]
+        latest=self.db.execute('SELECT snapshot FROM flow_runs ORDER BY updated DESC,rowid DESC LIMIT 1').fetchone()
+        self.flow=json.loads(latest['snapshot']) if latest else None
+        self.flow_at=None
         self.master = None; self.master_at = None
         self.production = None; self.production_at = None
         self.heartbeat = None; self.heartbeat_at = None
@@ -101,6 +112,8 @@ class Warehouse:
         return total - reserved
 
     def create_job(self, data):
+        if self.flow is not None:
+            raise ValueError('Chế độ sáu bước dùng lô mô phỏng SIM-RAW → SIM-FG từ bộ điều phối; đơn vận chuyển cũ không ghép vào lô này')
         sku = text(data.get('sku'), 'Mã SKU',40).upper()
         count = quantity(data.get('qty'))
         dest = data.get('destination')
@@ -147,8 +160,8 @@ class Warehouse:
         with self.lock:
             f = self.fleet[i]; now = time.monotonic()
             if f['pose_stamp'] is not None and stamp > f['pose_stamp'] and f['pose'] is not None:
-                if 0<=x<120 and 0<=y<80:
-                    cell=(int(x/2.5),int(y/2.5))
+                if -6<=x<120 and 0<=y<80:
+                    cell=(math.floor(x/2.5),math.floor(y/2.5))
                     self.heatmap[cell]=self.heatmap.get(cell,0.)+min(.5,stamp-f['pose_stamp'])
                 delta = math.hypot(x-f['pose']['x'],y-f['pose']['y'])
                 speed = delta/(stamp-f['pose_stamp'])
@@ -190,26 +203,93 @@ class Warehouse:
                 self.history.append({'at':utc(),'time':data.get('factory_time',0),'outputs':data.get('belt_outputs',0)})
                 self._last_history=now
 
+    def record_flow(self, flow):
+        """Persist cumulative event snapshots once, including recovery after web restart."""
+        if not isinstance(flow,dict) or flow.get('version')!=1:raise ValueError('Invalid material flow')
+        run=str(flow.get('run_id',''))
+        batches=flow.get('batches',[]);events=flow.get('events',[])
+        if not run or not (0 if flow.get('continuous') else 1)<=len(batches)<=(108 if flow.get('continuous') else 52) or len({b['id'] for b in batches})!=len(batches):
+            raise ValueError('Invalid flow batches')
+        if any(b['stage'] not in STAGES or (type(b['qty']) is not int or b['qty']!=1) for b in batches):raise ValueError('Invalid flow stage/quantity')
+        first=events[0]['seq'] if events and flow.get('continuous') else 1
+        if [e['seq'] for e in events]!=list(range(first,first+len(events))):raise ValueError('Flow event sequence is incomplete')
+        ids={b['id'] for b in batches}
+        if any((e['batch_id'] not in ids and not (flow.get('continuous') and e['batch_id'].startswith('LOT-'+run+'-'))) or e['stage'] not in STAGES for e in events):raise ValueError('Invalid flow event')
+        last=events[-1]['seq'] if events else 0
+        current=self.db.execute('SELECT last_seq FROM flow_runs WHERE run_id=?',(run,)).fetchone()
+        if current and last<current['last_seq']:return
+        expected=(current['last_seq']+1) if current else 1
+        if flow.get('continuous') and events and first>expected:
+            self.event(f'Phiên {run}: thiếu sự kiện {expected}–{first-1} khi web mất kết nối; giữ tổng từ bộ điều phối, không tự dựng lịch sử.',severity='warning',kind='flow')
+        prior=self.db.execute("SELECT run_id FROM flow_runs WHERE run_id!=? AND status='active'",(run,)).fetchall()
+        for row in prior:
+            self.db.execute("UPDATE flow_runs SET status='interrupted' WHERE run_id=?",(row['run_id'],))
+            self.event('Phiên dòng hàng '+row['run_id']+' bị gián đoạn; giữ lịch sử, không tự ghi nhận xuất hàng.',severity='warning',kind='flow')
+        for e in events:
+            cursor=self.db.execute('INSERT OR IGNORE INTO flow_events VALUES(?,?,?,?,?,?)',
+                                   (run,e['seq'],e['batch_id'],e['stage'],e['sim_time'],json.dumps(e)))
+            if cursor.rowcount:
+                self.event(e['batch_id']+': '+STAGES[e['stage']],kind='flow',robot=e.get('robot'))
+        self.db.execute('INSERT INTO flow_runs VALUES(?,?,?,?,?) ON CONFLICT(run_id) DO UPDATE SET snapshot=excluded.snapshot,last_seq=excluded.last_seq,status=excluded.status,updated=excluded.updated',
+                        (run,json.dumps(flow),last,'finished' if flow.get('finished') else 'active',utc()))
+        self.flow=flow;self.flow_at=time.monotonic()
+
+    def flow_snapshot(self):
+        if self.flow is None:return None
+        result=dict(self.flow)
+        result['fresh']=self.flow_at is not None and time.monotonic()-self.flow_at<3.
+        result['stage_names']=STAGES
+        result['runs']=[dict(r) for r in self.db.execute('SELECT run_id,status,last_seq,updated FROM flow_runs ORDER BY updated DESC,rowid DESC LIMIT 20')]
+        return result
+
     def factory_state(self, data):
         if not isinstance(data,dict) or data.get('version')!=1 or not isinstance(data.get('robots'),dict):return
         now=time.monotonic()
         run=str(data.get('run_id') or self.legacy_run)
         with self.lock,self.db:
+            pipeline=data.get('flow')
+            if pipeline is not None:
+                if not isinstance(pipeline,dict) or pipeline.get('run_id')!=run:raise ValueError('Flow run mismatch')
+                current_run=self.run_id or (self.flow or {}).get('run_id')
+                known=self.db.execute('SELECT status FROM flow_runs WHERE run_id=?',(run,)).fetchone()
+                if run!=current_run and known and known['status'] in ('interrupted','finished'):return
             previous=self.db.execute("SELECT COUNT(*) FROM jobs WHERE status IN ('pickup','in_transit') AND trip_key NOT LIKE ?",(run+':%',)).fetchone()[0]
             if previous:
                 self.db.execute("UPDATE jobs SET status='interrupted',updated=? WHERE status IN ('pickup','in_transit') AND trip_key NOT LIKE ?",(utc(),run+':%'))
                 for f in self.fleet.values():f['trip_key']=None
                 self.event('Bộ điều phối bắt đầu phiên mới. Các chuyến chưa hoàn tất cần đối soát.',severity='warning',kind='mission')
             # Preserve interrupted stock across server restarts, rather than marking it delivered.
+            if pipeline is not None:
+                if pipeline.get('run_id')!=run:raise ValueError('Flow run mismatch')
+                self.record_flow(pipeline)
+                if data.get('fault'):
+                    self.db.execute("UPDATE flow_runs SET status='interrupted' WHERE run_id=? AND status!='finished'",(run,))
+            else:
+                self.db.execute("UPDATE flow_runs SET status='interrupted' WHERE status='active'")
+                self.flow=None;self.flow_at=None
             self.run_id=run;self.master=data;self.master_at=now
             for i,f in self.fleet.items():
                 state=data['robots'].get(str(i),{})
                 if not isinstance(state,dict):continue
+                delivered=state.get('delivered')
+                if type(delivered) is int and delivered>=0:
+                    self.db.execute('INSERT INTO agv_deliveries VALUES(?,?,?) ON CONFLICT(run_id,robot) DO UPDATE SET delivered=MAX(delivered,excluded.delivered)',(run,i,delivered))
+                saved=self.db.execute('SELECT delivered FROM agv_deliveries WHERE run_id=? AND robot=?',(run,i)).fetchone()
+                f['delivered_run']=saved['delivered'] if saved else None
+                f['delivered_total']=self.db.execute('SELECT COALESCE(SUM(delivered),0) FROM agv_deliveries WHERE robot=?',(i,)).fetchone()[0]
                 phase=state.get('phase','parked');active=bool(state.get('active'));loaded=bool(state.get('loaded'))
                 completed=int(state.get('completed',0))
                 if phase!=f['phase']:
                     f['phase_at']=now
-                f.update(phase=phase,loaded=loaded,active=active,completed=completed,at_station=bool(state.get('at_station')))
+                f.update(phase=phase,loaded=loaded,active=active,completed=completed,at_station=bool(state.get('at_station')),traffic_wait=bool(state.get('traffic_wait')))
+                if pipeline is not None:
+                    task=state.get('task') or {}
+                    role='left' if i<=LEFT_COUNT else 'right'
+                    assigned=None if pipeline.get('continuous') else next((b['id'] for b in self.flow['batches'] if b.get('owner_robot')==i and b['stage'] not in ('stockpiled','forklift_wait','forklift_transit','shipped')),None)
+                    f.update(task=task or None,route=state.get('route'),group=role,role=pipeline.get('roles',{}).get(str(i)),
+                             trip_key=task.get('batch_id') or assigned)
+                    continue
+                f.update(task=None,route=None,group='assembly' if i<=LEFT_COUNT else 'packing')
                 if not active: continue
                 cycle=int(state.get('cycle',completed+1))
                 trip=f'{run}:robot{i}:{cycle}'
@@ -217,7 +297,7 @@ class Warehouse:
                 for lost in old:
                     self.db.execute("UPDATE jobs SET status='interrupted',updated=? WHERE id=?",(utc(),lost['id']))
                     self.event(f'{lost["id"]}: thiếu sự kiện hoàn tất trước chu kỳ mới; cần đối soát',severity='warning',kind='mission',job_id=lost['id'],robot=i)
-                source='storage_left' if i<=3 else 'storage_right';dest=f['group']
+                source='storage_left' if i<=LEFT_COUNT else 'storage_right';dest=f['group']
                 # Only attach declared stock before pickup, never to a trip first seen already loaded.
                 job=self.db.execute('SELECT * FROM jobs WHERE trip_key=?',(trip,)).fetchone()
                 if job is None:
@@ -281,11 +361,29 @@ class Warehouse:
             return {'mode':'demo' if self.demo else 'live','server_time':utc(),'uptime':round(now-self.started),
                     'connection':{'dispatcher':fresh(self.master_at),'production':fresh(self.production_at),'clock':fresh(self.clock_at),'factory':fresh(self.heartbeat_at) and self.heartbeat is True},
                     'sim_time':self.clock,'rtf':self.rtf,'master':self.master,'robots':robots,
-                    'production':self.production,'history':list(self.history),'inventory':inventory,'jobs':jobs,'events':events,'alerts':alerts,
+                    'flow':self.flow_snapshot(),'production':self.production,'history':list(self.history),'inventory':inventory,'jobs':jobs,'events':events,'alerts':alerts,
                     'heatmap':{'cell_size':2.5,'unit':'robot_seconds','cells':[[x,y,round(v,2)] for (x,y),v in self.heatmap.items()]},
                     'kpis':{'online':sum(f['online'] for f in robots),'moving':sum(f['online'] and f['speed'] is not None and f['speed']>.03 for f in robots),
+                            'agv_delivered':self.db.execute('SELECT COALESCE(SUM(delivered),0) FROM agv_deliveries').fetchone()[0],
                             'on_hand':sum(totals.values()),'skus':len(totals),'queued':sum(j['status']=='queued' for j in jobs),
                             'transit':sum(j['status']=='in_transit' for j in jobs),'delivered':self.db.execute("SELECT COUNT(*) FROM jobs WHERE status='delivered'").fetchone()[0]}}
+
+    def operations(self):
+        from operations import report
+        with self.lock:
+            return report(self.db,self.flow_snapshot())
+
+    def movement_export(self):
+        with self.lock:
+            rows=[]
+            continuous_runs={r['run_id'] for r in self.db.execute('SELECT run_id,snapshot FROM flow_runs') if json.loads(r['snapshot']).get('continuous')}
+            for row in self.db.execute("SELECT run_id,payload FROM flow_events WHERE stage IN ('receiving','shipped') ORDER BY run_id,seq"):
+                if row['run_id'] not in continuous_runs:continue
+                e=json.loads(row['payload'])
+                rows.append({'run_id':row['run_id'],'batch_id':e['batch_id'],
+                             'direction':'Nhập' if e['stage']=='receiving' else 'Xuất',
+                             'qty':e['qty'],'sim_time':e['sim_time']})
+            return rows
 
     def detail(self,key):
         with self.lock:
@@ -294,8 +392,9 @@ class Warehouse:
             return {'job':dict(job),'events':[dict(e) for e in self.db.execute('SELECT * FROM events WHERE job_id=? ORDER BY seq',(key,))]}
 
     def geometry(self):
-        return {'width':120,'height':80,'locations':LOCATIONS,'scene':self.scene,
-                'robots':{str(i):{'start':STARTS[i-1],'routes':{phase:points for phase,points in mission(i)}} for i in range(1,7)}}
+        return {'width':126,'min_x':-6,'height':80,'fleet':{'count':FLEET_SIZE,'left_count':LEFT_COUNT},'locations':LOCATIONS,'scene':self.scene,
+                'robots':{str(i):{'start':STARTS[i-1],'routes':{phase:points for phase,points in mission(i)},
+                                 'flow_routes':dict(flow_mission(i,next(k for k,v in FLOW_ROBOTS.items() if i in v)))} for i in ROBOT_IDS}}
 
     def close(self):
         with self.lock:self.db.close()

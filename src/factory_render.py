@@ -33,6 +33,17 @@ def write_render_stage(source, output):
     unique = {}
     references = []
     stage = Usd.Stage.Open(layer)
+    from continuous_scene import prepare_scene
+    from continuous_navigation import export_navigation
+    prepare_scene(stage)
+    export_navigation(stage)
+    # Repair old saved maps in the runtime overlay as well as future builds.
+    from fleet_config import ROBOT_IDS
+    from agv_deck import configure_deck
+    from lidar_mount import mount_lidar
+    for robot_id in ROBOT_IDS:
+        configure_deck(stage, robot_id)
+        mount_lidar(stage, robot_id)
     for key in ('upAxis', 'metersPerUnit', 'timeCodesPerSecond', 'framesPerSecond',
                 'startTimeCode', 'endTimeCode', 'defaultPrim', 'renderSettingsPrimPath'):
         if original.HasAuthoredMetadata(key):
@@ -52,8 +63,10 @@ def write_render_stage(source, output):
                 raise RuntimeError('Cannot share prop definition: ' + str(path))
             unique[digest] = target
         references.append((path, target))
-    layer.customLayerData = {'warehouseRenderSource': str(source),
-                             'sharedPropCount': len(paths), 'propDefinitions': len(unique)}
+    metadata=dict(layer.customLayerData)
+    metadata.update({'warehouseRenderSource': str(source),
+                     'sharedPropCount': len(paths), 'propDefinitions': len(unique)})
+    layer.customLayerData=metadata
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.stem + f'.{os.getpid()}.tmp.usda')
     temporary_library = library_path.with_name(library_path.stem + f'.{os.getpid()}.tmp.usda')

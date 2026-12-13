@@ -2,14 +2,16 @@
 No physical gripper/contact solver: Comau uses its real USD joint frames (FK),
 cartons follow conveyors/tool transforms, AGV loads follow dispatcher events.
 """
+from fleet_config import ROBOT_IDS,FLEET_SIZE,LEFT_COUNT,LEFT_IDS,RIGHT_IDS
 import json
 import math
 import time
+import uuid
 from pathlib import Path
 from project_paths import CONFIG_DIR, ASSET_MANIFEST
 
 
-def start_factory(stage=None,ros_enabled=True):
+def start_factory(stage=None,ros_enabled=True,continuous_animation=False):
     import builtins
     import omni.usd
     import omni.kit.app
@@ -26,6 +28,8 @@ def start_factory(stage=None,ros_enabled=True):
     stage=stage or omni.usd.get_context().get_stage()
     if stage is None or not stage.GetPrimAtPath('/Warehouse/ROS2_robot1'):
         raise RuntimeError('Open warehouse_ros2_ridgeback.usd first')
+    missing=[i for i in ROBOT_IDS if not stage.GetPrimAtPath(f'/Warehouse/Robots/Ridgeback_{i:02d}/ridgeback') or not stage.GetPrimAtPath(f'/Warehouse/ROS2_robot{i}')]
+    if missing:raise RuntimeError(f'Expected {FLEET_SIZE} AGVs and ROS graphs; missing IDs {missing}. Update/build the warehouse maps first.')
     plan=json.loads((CONFIG_DIR/'factory_motion_plan.json').read_text())
     manifest=json.loads(ASSET_MANIFEST.read_text())
     def gf(matrix):return Gf.Matrix4d(*np.array(matrix).reshape(-1).tolist())
@@ -52,6 +56,12 @@ def start_factory(stage=None,ros_enabled=True):
             delta=Gf.Vec3d(x-self.center[0],0,0 if z is None else z-self.center[2])
             m.SetTranslateOnly(self.initial.ExtractTranslation()+delta)
             self.set(m);return m
+        def planar(self,x,y,yaw):
+            origin=Gf.Matrix4d().SetTranslate(Gf.Vec3d(-self.center[0],-self.center[1],0))
+            rotate=Gf.Matrix4d().SetRotate(Gf.Rotation(Gf.Vec3d(0,0,1),math.degrees(yaw)))
+            target=Gf.Matrix4d().SetTranslate(Gf.Vec3d(x,y,0))
+            self.set(self.initial*origin*rotate*target)
+
         def visible(self,show):UsdGeom.Imageable(self.prim).GetVisibilityAttr().Set('inherited' if show else 'invisible')
 
     class LiveFactory:
@@ -60,7 +70,9 @@ def start_factory(stage=None,ros_enabled=True):
             self.layer=Sdf.Layer.CreateAnonymous('factory_live.usda')
             stage.GetSessionLayer().subLayerPaths.insert(0,self.layer.identifier)
             self.timeline=omni.timeline.get_timeline_interface()
-            self.lines=create_factory();self.boxes=[];self.arms=[];self.treads=[];self.payloads=[]
+            self.process=None;self.runtime_id=uuid.uuid4().hex;self.route_key=None
+            self.continuous_animation=continuous_animation
+            self.lines=create_factory(controlled=ros_enabled and not continuous_animation);self.flow_markers={};self.boxes=[];self.arms=[];self.treads=[];self.payloads=[];self.agv_appearance_states={}
             self.belts=[measure_belt(stage,i) for i in range(4)]
             self.failed=False;self.closed=False;self.master=None;self.master_at=0.;self.ros=None
             self.executor=None;self.node=None;self.ros_context=None
@@ -81,7 +93,7 @@ def start_factory(stage=None,ros_enabled=True):
             self.timeline_sub=self.timeline.get_timeline_event_stream().create_subscription_to_pop(
                 self.timeline_event,name='warehouse-factory-reset')
             self.sub=omni.kit.app.get_app().get_update_event_stream().create_subscription_to_pop(self.update,name='warehouse-factory-live')
-            print('[FACTORY] Ready: 4 conveyors, 8 Comau pick/place workcells, 6 AGV load displays; scripted motion',flush=True)
+            print('[FACTORY] Ready: 4 conveyors, 8 Comau pick/place workcells, 10 AGV load displays; scripted motion',flush=True)
 
         def setup(self):
             root='/Warehouse/FactoryLive'
@@ -127,17 +139,34 @@ def start_factory(stage=None,ros_enabled=True):
                         cup.CreateDisplayColorAttr([Gf.Vec3f(.04,.04,.04)])
                         cells.append({'ops':ops,'world':model_world,'held':None,'offset':None})
                 self.arms.append(cells)
-            # Visual-only carton on the rear deck; it does not change robot dynamics.
-            for i in range(1,7):
+            from agv_deck import configure_payload
+            for i in ROBOT_IDS:
+                # Keep geometry attached to base_link; no session pose overrides.
                 path=f'/Warehouse/Robots/Ridgeback_{i:02d}/ridgeback/base_link/FactoryPayload'
-                p=UsdGeom.Xform.Define(stage,path);api=UsdGeom.XformCommonAPI(p)
-                api.SetTranslate(Gf.Vec3d(-.24,0,.38));api.SetScale(Gf.Vec3f(.52,.72,.55))
-                a=UsdGeom.Xform.Define(stage,path+'/Units');UsdGeom.XformCommonAPI(a).SetScale(Gf.Vec3f(.01,.01,.01))
-                a.GetPrim().GetReferences().AddReference(manifest['assets']['box'])
-                for child in Usd.PrimRange(p.GetPrim()):
-                    if child.HasAPI(UsdPhysics.CollisionAPI):UsdPhysics.CollisionAPI(child).CreateCollisionEnabledAttr(False)
-                    if child.HasAPI(UsdPhysics.RigidBodyAPI):UsdPhysics.RigidBodyAPI(child).CreateRigidBodyEnabledAttr(False)
-                UsdGeom.Imageable(p).CreateVisibilityAttr('invisible');self.payloads.append(p.GetPrim())
+                p=configure_payload(stage,path,manifest['assets']['box'])
+                self.payloads.append(p.GetPrim())
+
+            # F0 becomes a scripted moving forklift; F1/F2 remain parked.
+            zone=UsdGeom.Cube.Define(stage,root+'/StockpileZone')
+            zone.CreateSizeAttr(1.);zone.CreateDisplayColorAttr([Gf.Vec3f(.12,.45,.35)])
+            zone_xf=UsdGeom.XformCommonAPI(zone);zone_xf.SetTranslate(Gf.Vec3d(113.5,33.5,.01));zone_xf.SetScale(Gf.Vec3f(3,3,.015))
+            self.forklift_model=Mover(stage.GetPrimAtPath('/Warehouse/Zones/Forklifts/F0/Model'))
+            self.inbound_model=Mover(stage.GetPrimAtPath('/Warehouse/Zones/Forklifts/F1/Model'))
+            self.inbound_model.planar(-13.,16.,0.)
+            self.door_mover=Mover(stage.GetPrimAtPath('/Warehouse/Architecture/Entrance/UnitsAndAxes/Model/Geometry/body_entrance_01_obj_00'))
+            apron=UsdGeom.Cube.Define(stage,root+'/InboundApron')
+            apron.CreateSizeAttr(1.);apron.CreateDisplayColorAttr([Gf.Vec3f(.34,.37,.39)])
+            apron_xf=UsdGeom.XformCommonAPI(apron);apron_xf.SetTranslate(Gf.Vec3d(-13.,16.,-.12));apron_xf.SetScale(Gf.Vec3f(18.,12.,.24))
+            self.inbound_payload=UsdGeom.Cube.Define(stage,root+'/InboundLoad')
+            self.inbound_payload.CreateSizeAttr(1.);self.inbound_payload.CreateDisplayColorAttr([Gf.Vec3f(.66,.43,.22)])
+            self.inbound_load_xf=UsdGeom.XformCommonAPI(self.inbound_payload);self.inbound_load_xf.SetScale(Gf.Vec3f(1.2,.9,.7))
+            self.inbound_payload.CreateVisibilityAttr('invisible')
+            self.forklift_payload=UsdGeom.Cube.Define(stage,root+'/ForkliftLoad')
+            self.forklift_payload.CreateSizeAttr(1.)
+            self.forklift_payload.CreateDisplayColorAttr([Gf.Vec3f(.66,.43,.22)])
+            self.forklift_load_xf=UsdGeom.XformCommonAPI(self.forklift_payload)
+            self.forklift_load_xf.SetScale(Gf.Vec3f(.8,.7,.7))
+            self.forklift_payload.CreateVisibilityAttr('invisible')
 
         def setup_ros(self):
             import rclpy
@@ -167,7 +196,7 @@ def start_factory(stage=None,ros_enabled=True):
                 for item,mover in zip(line.parcels,self.boxes[i]):
                     pos=mover.last_world.Transform(mover.local_center)
                     parcels.append({'id':item.index,'position':[round(float(v),4) for v in pos],
-                                    'mode':item.mode,'visible':item.mode!='outfeed'})
+                                    'mode':item.mode,'batch_id':item.batch_id,'visible':item.mode not in ('idle','outfeed')})
                 belts.append({'id':i+1,'name':('Lắp ráp' if i<2 else 'Đóng gói')+f' {i%2+1}',
                               'speed':line.speed,'outputs':line.output,'running':running,'parcels':parcels})
                 for arm in line.arms:
@@ -176,8 +205,14 @@ def start_factory(stage=None,ros_enabled=True):
                     arms.append({'id':i*4+arm.index+1,'line':i+1,'cell':arm.index+1,
                                  'cycles':arm.cycles,'state':state,
                                  'points':self.arms[i][arm.index].get('joint_points',[])})
-            data={'version':1,'factory_time':self.sim_time,'physics_steps':self.physics_steps,
+            from continuous_layout import LAYOUT_VERSION
+            layout_version=LAYOUT_VERSION if stage.GetRootLayer().customLayerData.get('continuousWestExtension')==6 else 0
+            data={'version':1,'layout_version':layout_version,'factory_time':self.sim_time,'physics_steps':self.physics_steps,
                   'running':running,'failed':self.failed,'belts':belts,'arms':arms,
+                  'animation_mode':'continuous' if self.continuous_animation else 'linked',
+                  'runtime_id':self.runtime_id,'process':self.process.snapshot() if self.process else None,
+                  'flow_markers':self.marker_data(),'forklift':(self.master or {}).get('flow',{}).get('forklift'),
+                  'door_open':(self.master or {}).get('flow',{}).get('door_open',0.),
                   'arm_cycles':sum(a['cycles'] for a in arms),'belt_outputs':sum(b['outputs'] for b in belts)}
             self.telemetry.publish(self.string_type(data=json.dumps(data)))
             self.telemetry_at=now
@@ -186,11 +221,23 @@ def start_factory(stage=None,ros_enabled=True):
             try:
                 state=json.loads(msg.data)
                 if state.get('version')!=1:return
+                flow=state.get('flow')
+                if flow:
+                    from factory_process import FactoryProcess
+                    if self.process is None or self.process.run_id!=flow['run_id']:
+                        self.clear_markers()
+                        self.process=FactoryProcess(flow['run_id'])
+                        if not self.continuous_animation:self.lines=self.process.lines
+                    self.process.sync(flow)
+                elif self.process is not None or not self.lines[0].recycle:
+                    self.clear_markers()
+                    self.process=None;self.lines=create_factory()
                 self.master=state;self.master_at=time.monotonic();self.state_dirty=True
             except (ValueError,TypeError):pass
 
         def reset(self):
-            self.lines=create_factory()
+            self.process=None;self.runtime_id=uuid.uuid4().hex;self.route_key=None
+            self.lines=create_factory(controlled=ros_enabled and not self.continuous_animation)
             self.sim_time=0.;self.pending_dt=0.;self.physics_steps=0;self.render_t=None
             for cells in self.arms:
                 for cell in cells:cell['held']=None;cell['offset']=None
@@ -205,7 +252,54 @@ def start_factory(stage=None,ros_enabled=True):
             if event.type==int(omni.timeline.TimelineEventType.STOP):
                 self.reset_requested=True;self.pending_dt=0.
 
+        def clear_markers(self):
+            with Usd.EditContext(stage,self.layer):
+                stage.RemovePrim('/Warehouse/FactoryLive/FlowLots')
+            self.flow_markers.clear()
+
+        def marker_data(self):
+            from warehouse_flow import station_markers
+            markers=station_markers((self.master or {}).get('flow'))
+            if (self.master or {}).get('flow',{}).get('continuous'):return markers
+            return [m for m in markers if m['stage'] in ('stockpiled','forklift_wait','shipped')] if self.continuous_animation else markers
+
         def render(self):
+            flow=(self.master or {}).get('flow',{})
+            if flow.get('continuous'):
+                fraction=max(0.,min(1.,flow.get('door_open',0.)))
+                top=self.door_mover.center[2]+self.door_mover.size[2]/2
+                pivot=Gf.Matrix4d().SetTranslate(Gf.Vec3d(0,0,-top))
+                scale=Gf.Matrix4d().SetScale(Gf.Vec3d(1,1,1-.98*fraction))
+                restore=Gf.Matrix4d().SetTranslate(Gf.Vec3d(0,0,top))
+                self.door_mover.set(self.door_mover.initial*pivot*scale*restore)
+            inbound=flow.get('forklift',{}).get('inbound')
+            if inbound:
+                x,y=inbound['position'];angle=inbound['yaw']
+                self.inbound_model.planar(x,y,angle)
+                self.inbound_load_xf.SetTranslate(Gf.Vec3d(x+1.4*math.cos(angle),y+1.4*math.sin(angle),.5))
+                self.inbound_load_xf.SetRotate(Gf.Vec3f(0,0,math.degrees(angle)))
+            self.inbound_payload.GetVisibilityAttr().Set('inherited' if inbound and inbound['loaded'] else 'invisible')
+            forklift=(self.master or {}).get('flow',{}).get('forklift')
+            if forklift:
+                x,y=forklift['position'];yaw=forklift['yaw']
+                self.forklift_model.planar(x,y,yaw)
+                self.forklift_load_xf.SetTranslate(Gf.Vec3d(x+1.4*math.cos(yaw),y+1.4*math.sin(yaw),.5))
+                self.forklift_load_xf.SetRotate(Gf.Vec3f(0,0,math.degrees(yaw)))
+            self.forklift_payload.CreateVisibilityAttr('inherited' if forklift and forklift['loaded'] else 'invisible')
+            from factory_exterior import hide_agv_routes
+            hide_agv_routes(stage)
+            visible=set()
+            for marker in self.marker_data():
+                key=marker['batch_id'];visible.add(key)
+                if key not in self.flow_markers:
+                    prim=UsdGeom.Cube.Define(stage,'/Warehouse/FactoryLive/FlowLots/Lot'+str(len(self.flow_markers)))
+                    prim.CreateSizeAttr(1.);prim.CreateDisplayColorAttr([Gf.Vec3f(.66,.43,.22)])
+                    xf=UsdGeom.XformCommonAPI(prim);xf.SetScale(Gf.Vec3f(.65,.5,.5))
+                    self.flow_markers[key]=(prim,xf)
+                prim,xf=self.flow_markers[key];xf.SetTranslate(Gf.Vec3d(*marker['position']))
+                prim.CreateVisibilityAttr('inherited')
+            for key,(prim,xf) in self.flow_markers.items():
+                if key not in visible:prim.CreateVisibilityAttr('invisible')
             for line_id,line in enumerate(self.lines):
                 for cell,arm in zip(self.arms[line_id],line.arms):
                     q=angles_at(plan,arm.age if arm.parcel is not None else 0.)
@@ -227,7 +321,7 @@ def start_factory(stage=None,ros_enabled=True):
                         parcel.set(cell['offset']*ee)
                     else:cell['held']=None;cell['offset']=None
                 for item,mover in zip(line.parcels,self.boxes[line_id]):
-                    mover.visible(item.mode!='outfeed')
+                    mover.visible(item.mode not in ('idle','outfeed'))
                     if item.mode!='carried':
                         z=support_height(self.belts[line_id],item.x,mover.size[0]/2)+mover.size[2]/2+CONTACT_GAP
                         mover.free(item.x,z)
@@ -238,6 +332,15 @@ def start_factory(stage=None,ros_enabled=True):
             for i,p in enumerate(self.payloads,1):
                 show=bool(robots.get(str(i),{}).get('loaded',False))
                 UsdGeom.Imageable(p).GetVisibilityAttr().Set('inherited' if show else 'invisible')
+                from agv_appearance import update_status,update_payload
+                robot=robots.get(str(i),{})
+                task=robot.get('task') or {}
+                light='fault' if self.failed or (self.master or {}).get('fault') else 'waiting' if robot.get('traffic_wait') or (self.master or {}).get('held') else 'loaded' if show else 'moving' if robot.get('active') else 'standby'
+                finished=task.get('leg') in ('transfer','shipping')
+                appearance=(light,finished)
+                if self.agv_appearance_states.get(i)!=appearance:
+                    update_status(stage,i,light);update_payload(stage,p,finished)
+                    self.agv_appearance_states[i]=appearance
 
         def update(self,event):
             if self.closed:return
@@ -256,14 +359,19 @@ def start_factory(stage=None,ros_enabled=True):
                 running=self.timeline.is_playing() and not self.failed
                 if self.master is not None:
                     running &= bool(self.master.get('running')) and not self.master.get('held') and now-self.master_at<3.
-                if running and dt>0.:
-                    for line in self.lines:line.step(dt)
-                    self.sim_time+=dt
+                animation_running=(self.timeline.is_playing() and not self.failed) if self.continuous_animation else running
+                if dt>0.:
+                    if self.process and running:self.process.step(dt)
+                    if self.continuous_animation and animation_running:
+                        for line in self.lines:line.step(dt)
+                    elif self.process is None and running:
+                        for line in self.lines:line.step(dt)
+                    if animation_running:self.sim_time+=dt
                 if self.render_t is None or self.sim_time-self.render_t>=.04 or self.state_dirty:
                     with Usd.EditContext(stage,self.layer):self.render()
                     self.render_t=self.sim_time;self.state_dirty=False
-                self.publish_telemetry(now,running)
-                if running and now-self.last_status>10:
+                self.publish_telemetry(now,animation_running)
+                if animation_running and now-self.last_status>10:
                     cycles=sum(a.cycles for l in self.lines for a in l.arms)
                     outputs=sum(l.output for l in self.lines)
                     print(f'[FACTORY] mode={"linked" if self.master is not None else "preview"} '

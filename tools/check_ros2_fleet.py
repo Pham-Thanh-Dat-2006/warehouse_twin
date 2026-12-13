@@ -2,6 +2,10 @@
 """Read-only ROS 2 check: odom coordinates and TF for all Ridgeback robots.
 Run with /usr/bin/python3 after sourcing ROS 2 Humble. Publishes no commands.
 """
+import sys
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"src"))
+from fleet_config import ROBOT_IDS,STARTS
 import argparse
 import math
 import time
@@ -32,7 +36,7 @@ def main():
     samples = {}
     world_samples = {}
     subscriptions = []
-    for i in range(1, 7):
+    for i in ROBOT_IDS:
         subscriptions.append(node.create_subscription(
             Odometry, f'/robot{i}/warehouse_pose',
             lambda msg, i=i: world_samples.__setitem__(i, msg), qos_profile_sensor_data))
@@ -54,12 +58,12 @@ def main():
                         tf(f'robot{i}/odom', f'robot{i}/base_link') and
                         tf(f'robot{i}/base_link', f'robot{i}/rplidar_link')
                         and (not args.require_map or tf(f'robot{i}/map', f'robot{i}/base_link'))
-                        for i in range(1, 7))
+                        for i in ROBOT_IDS)
             if ready and time.monotonic() - start > 1:
                 break
         print('robot | odom pose (x,y,yaw_deg) | TF odom->base | TF base->lidar | map pose', flush=True)
-        starts = [(10,33),(10,38.2),(10,43.4),(110,35.6),(110,40.8),(110,46)]
-        for i in range(1, 7):
+        starts = STARTS
+        for i in ROBOT_IDS:
             ns = f'robot{i}'
             msg = samples.get(i)
             odom_tf = tf(f'{ns}/odom', f'{ns}/base_link')
@@ -88,7 +92,7 @@ def main():
             print(f'{ns} | {pose} | {"OK" if odom_tf else "MISSING"} | '
                   f'{"OK" if lidar_tf else "MISSING"} | {map_pose}')
             failed |= not (msg and odom_tf and lidar_tf) or (args.require_map and not map_tf)
-        print('PASS: du lieu/TF' + (' va toa do kho' if args.check_start else '') + ' cua ca 6 xe'
+        print('PASS: du lieu/TF' + (' va toa do kho' if args.check_start else '') + ' cua ca 10 xe'
               if not failed else 'FAIL: thieu TF hoac sai toa do kho; chua gui route')
     finally:
         listener.unregister()

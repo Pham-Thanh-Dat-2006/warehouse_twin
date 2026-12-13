@@ -13,8 +13,16 @@ jobs:
       - name: Python syntax
         run: python -m compileall -q src web tools tests
       - name: Shell syntax
-        run: find scripts legacy -name '*.sh' -exec bash -n {} +
+        run: find scripts -name '*.sh' -exec bash -n {} +
       - name: Factory cycle model
         run: PYTHONPATH=src python tests/test_factory_cycle.py
+      - name: Route tracking
+        run: PYTHONPATH=src python tests/test_route_tracking.py
+      - name: Six-stage material flow
+        run: PYTHONPATH=src python tests/test_material_flow.py
+      - name: Continuous warehouse flow
+        run: PYTHONPATH=src python tests/test_continuous_flow.py
       - name: Dashboard accounting and HTTP
         run: PYTHONPATH=src python tests/test_web.py
+      - name: Receipts dispatches and rack inventory
+        run: PYTHONPATH=src python tests/test_web_operations.py

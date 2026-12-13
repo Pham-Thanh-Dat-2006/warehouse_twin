@@ -8,7 +8,7 @@ Built around **Isaac Sim 6.1 · ROS 2 Humble · Python · Three.js · SQLite**.
 
 *Dashboard screenshot uses demo data, not live operational measurements.*
 
-KhoTwin connects a simulated warehouse to a local dashboard for observing AGVs, production telemetry and inventory transfers. The scene spans **120 × 80 m**, with **6 Ridgeback + UR5 AGVs**, **40 racks**, **4 conveyors** and **8 Comau N220 arms**.
+KhoTwin connects a simulated warehouse to a local dashboard for observing AGVs, production telemetry and inventory transfers. The scene spans **120 × 80 m**, with **10 Ridgeback cargo AGVs**, **40 racks**, **4 conveyors** and **8 Comau N220 arms**.
 
 ## Try the dashboard
 
@@ -45,7 +45,13 @@ flowchart LR
     Backend -->|HTTP and SSE| UI[Three.js dashboard]
 ```
 
-The dashboard subscribes to ROS telemetry and manages declared inventory. It does not publish vehicle motion commands. Transfers attach to existing AGV cycles: left storage → assembly with robots 1–3, right storage → packing with robots 4–6. Each group moves one vehicle at a time.
+The dashboard subscribes to ROS telemetry and manages declared inventory. The default continuous flow uses ten independent stage workers: AGV 01–02 put away intake, 03–05 supply two assembly lines, 06–08 transfer to two packing lines, and 09–10 stage outbound goods. Scripted forklift F1 brings pallets through the opening west shutter; F0 hands finished goods to the outside truck. The west side extends by 6 m for separate traffic lanes. Local reservations and position-aware replanning let independent trips run together. See the [continuous workflow](docs/WAREHOUSE_FLOW.md) for opening WIP, stage handoffs and test limits.
+
+## Six-stage workflow
+
+Conveyors and arms animate continuously with illustrative cartons by default; these visual counts are separate from AGV delivery counts. Use `--linked-animation` to visualize only tracked lot cartons. Per-robot delivery counters persist across web restarts.
+
+The default run replenishes continuously, with explicit simulated opening stock and a bounded WIP window (36 lots). It keeps simulated material separate from operator-declared SKU inventory. Use `--finite-flow` with `WAREHOUSE_BATCHES=1..52` for the previous finite flow, or `--legacy-cycles` for the original loops.
 
 ## Run the simulation
 
@@ -62,7 +68,7 @@ WAREHOUSE_FACTORY=1 bash scripts/run_warehouse_cycles.sh
 bash scripts/run_web.sh
 ```
 
-The factory launcher defaults to a lighter render profile. Use `--quality quality` to restore the original render quality. Speed in real time depends on the simulation's real-time factor (RTF).
+The factory launcher defaults to the `quality` GUI render profile (Isaac's original RealTimePathTracing, 1280 × 720), with all 10 RTX lidars active. Optional `--quality fast` uses RaytracedLighting at 960 × 540; `--quality turbo` reduces it to 640 × 360. `--quality minimal` is an experimental textured diffuse mode that can degrade materials and image quality. Speed in real time depends on the simulation's real-time factor (RTF). See [measuring AGV performance](docs/FACTORY_LIVE.md#đo-tốc-độ-và-kiểm-tra-lidar) to compare commands, actual motion and RTF.
 
 ## Project layout
 
@@ -81,7 +87,7 @@ The factory launcher defaults to a lighter render profile. Use `--quality qualit
 
 Lightweight checks cover factory flow and dashboard accounting/HTTP. ROS, USD, physics and GPU checks require the corresponding local dependencies. See the operating guides for the precise scope of historical verification.
 
-- Factory pick/place uses scripted motion rather than contact-based grasping; AGV-mounted UR5 arms keep a fixed pose.
+- Factory pick/place uses scripted motion rather than contact-based grasping; AGV-mounted UR5 arms are removed; centered cargo decks carry 80 × 64 × 65 cm visual cartons.
 - Inventory is declared and updated from dispatcher events; USD carton meshes do not automatically become SKU stock.
 - No PLC/ERP integration, barcode scanning, authentication or Internet deployment hardening is implemented.
 - Full GUI + APF + dashboard endurance and collision-free fleet operation are not established by offline tests.
@@ -90,7 +96,7 @@ Lightweight checks cover factory flow and dashboard accounting/HTTP. ROS, USD, p
 
 - [Setup](docs/SETUP.md) · [Local operations](docs/LOCAL_OPERATIONS.md)
 - [Dashboard guide](docs/WEB_DASHBOARD.md) · [Feature list](docs/WEB_FEATURES.md)
-- [Factory runtime](docs/FACTORY_LIVE.md) · [AGV cycles](docs/WAREHOUSE_CYCLES.md)
+- [Six-stage material flow](docs/WAREHOUSE_FLOW.md) · [Factory runtime](docs/FACTORY_LIVE.md) · [AGV cycles](docs/WAREHOUSE_CYCLES.md)
 - [Warehouse models](docs/WAREHOUSE_MODELS.md)
 - [Contributing](CONTRIBUTING.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 

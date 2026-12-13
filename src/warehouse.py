@@ -653,15 +653,16 @@ if not ENV_ONLY:
         # Clearpath Ridgeback + tay UR5 (de di chuyen = 3 khop ao x, y, yaw; tay dung yen)
         RB_USD = os.path.expanduser(os.environ.get("ASSET_RIDGEBACK", MODEL_ASSETS.get("ridgeback", f"{ISAAC_ROOT}/Isaac/Robots/Clearpath/RidgebackUr/ridgeback_ur5.usd")))
         print("ROBOT USD:", RB_USD)
-        NUM_ROBOTS = int(os.environ.get("ROBOTS", "6"))
+        NUM_ROBOTS = int(os.environ.get("ROBOTS", "10"))
         # xuat phat trong dai ngang giua kho (y 32-48): 3 xe ben trai, 3 xe ben phai, moi xe 1 lan rieng
-        RB_POS = [(10.0, 33.0), (10.0, 38.2), (10.0, 43.4),
-                  (110.0, 35.6), (110.0, 40.8), (110.0, 46.0)]
+        from fleet_config import STARTS as RB_POS
         assert 1 <= NUM_ROBOTS <= len(RB_POS)
         for _i in range(1, NUM_ROBOTS + 1):
             _xf = UsdGeom.Xform.Define(stage, f"/Warehouse/Robots/Ridgeback_{_i:02d}")
             _rb = UsdGeom.Xform.Define(stage, f"/Warehouse/Robots/Ridgeback_{_i:02d}/ridgeback")
             _rb.GetPrim().GetReferences().AddReference(RB_USD)
+            from agv_deck import configure_deck
+            configure_deck(stage, _i)
             if _i == 1:
                 bot_xf = _xf
     else:

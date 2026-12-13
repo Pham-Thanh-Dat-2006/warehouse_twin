@@ -1,5 +1,7 @@
 # KhoTwin — Trung tâm giám sát kho 3D
 
+> **Quy trình mặc định mới:** xem [WAREHOUSE_FLOW.md](WAREHOUSE_FLOW.md). Nhà máy mặc định chạy liên tục, AGV chia vai trò, F1 nhập/F0 xuất và dùng hai chuyền mỗi khu; các mô tả hai nhóm 1–3/4–6 và đơn ghép chuyến dưới đây thuộc chế độ `--legacy-cycles`. GS-SLAM chưa dùng.
+
 Danh sách chức năng theo nghiệp vụ: [WEB_FEATURES.md](WEB_FEATURES.md).
 
 Web chạy trên cùng PC Ubuntu, mặc định `http://127.0.0.1:8080`.
@@ -178,3 +180,18 @@ Kiểm thử Chrome bổ sung (`tests/web_twin3d_qa.py` với browser thử cụ
 6 target xe đúng trục tọa độ ROS, 8 chuỗi khớp, 52 thùng; cả 4 chế độ xem, chọn/
 theo xe, preset camera, đổi chất lượng, pan/orbit, nhãn/tuyến, đo đoạn 10 m,
 lưu PNG, phân tích và mobile; draw calls được giới hạn dưới 200 trong cảnh thử.
+
+## Xem hàng vào / ra và chi tiết kệ
+
+Mở **Nhập / xuất** trên thanh điều hướng để xem tổng theo phiên hiện tại,
+biểu đồ, lịch sử bàn giao và tổng qua các phiên đã lưu. Nhập chỉ tính khi
+xe nâng F1 giao vào khu tiếp nhận; xuất tính khi F0 giao lên xe tải.
+
+Mở **Kệ hàng**, tìm địa chỉ như `A-01-01` hoặc mã lô, rồi chọn thẻ kệ để xem
+chi tiết. Hàng chờ nhập chưa cộng vào lượng đang lưu; hàng đã giữ cho AGV lấy
+vẫn nằm trên kệ cho đến sự kiện nhận nhưng không còn khả dụng.
+
+Nút **Xuất CSV** trên mỗi trang tải lịch sử nhập/xuất đã ghi nhận hoặc trạng
+thái hiện tại của các kệ. Số liệu này là lô mô phỏng; hàng SKU khai báo vẫn
+được quản lý trong mục **Hàng hóa**. Khi web thiếu một phần lịch sử, tổng từ
+bộ điều phối vẫn hiển thị và biểu đồ có ghi chú về phần dữ liệu thiếu.

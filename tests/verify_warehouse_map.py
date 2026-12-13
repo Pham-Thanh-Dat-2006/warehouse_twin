@@ -1,6 +1,7 @@
 """Validate authored map geometry and corridor without starting Isaac/GPU.
 Run with the same OpenUSD environment as build_warehouse_map.sh.
 """
+from fleet_config import STARTS,FLEET_SIZE
 import json
 import sys
 from pathlib import Path
@@ -78,8 +79,8 @@ print('PASS: local texture/MDL dependencies; NVIDIA textures use HTTPS streaming
 
 assert not stage.GetPrimAtPath('/Warehouse/Lighting/HexGrid'), 'Hex-grid lamps still present'
 robot_root = stage.GetPrimAtPath('/Warehouse/Robots')
-positions = [(10,33),(10,38.2),(10,43.4),(110,35.6),(110,40.8),(110,46)]
-assert meta.get('mobile_robot_count') == 6
+positions = STARTS
+assert meta.get('mobile_robot_count') == FLEET_SIZE
 for i,(x,y) in enumerate(positions,1):
     p = stage.GetPrimAtPath(f'/Warehouse/Robots/Ridgeback_{i:02d}')
     assert p, f'Missing robot{i}'
@@ -92,4 +93,4 @@ for i,(x,y) in enumerate(positions,1):
     assert any(c.HasAPI(UsdPhysics.ArticulationRootAPI) for c in subprims), f'Robot{i} articulation missing'
     assert any(c.HasAPI(UsdPhysics.RigidBodyAPI) and UsdPhysics.RigidBodyAPI(c).GetRigidBodyEnabledAttr().Get()
                for c in subprims), f'Robot{i} physics disabled'
-print('PASS: 6 Ridgeback+UR5, spawn positions, grounding, active articulation; hex lamps removed')
+print('PASS: 10 Ridgeback+UR5, spawn positions, grounding, active articulation; hex lamps removed')
