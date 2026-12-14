@@ -33,6 +33,18 @@ Open **http://127.0.0.1:8080**. Demo inventory is held in a temporary database a
 
 See the detailed [feature inventory](docs/WEB_FEATURES.md).
 
+## Warehouse scene & layout
+
+| Top-down layout (120 × 80 m) | Storage zone & control room (Isaac Sim) |
+| --- | --- |
+| ![Top-down 120 x 80 m warehouse layout](docs/diagrams/warehouse_topdown_layout.jpg) | ![Isaac Sim storage racks and control room overview](docs/diagrams/isaac_storage_overview.jpg) |
+| Two 20-rack storage banks with a 5.5 m center aisle, robot corridor (`y = 32–48 m`), assembly zone, packing zone, and control room. | Overhead Isaac Sim view of the 40 pallet racks, overhead cranes, forklift staging lanes, and control room. |
+
+| Assembly lines (Isaac Sim) | Packing lines (Isaac Sim) |
+| --- | --- |
+| ![Isaac Sim assembly lines with 8 Comau N220 arms](docs/diagrams/isaac_assembly_lines.jpg) | ![Isaac Sim packing lines with gantry stations](docs/diagrams/isaac_packing_lines.jpg) |
+| Two assembly conveyors with 8 Comau N220 robotic arms and operator stations. | Two packing conveyors with overhead gantry stations and outbound pallet staging. |
+
 ## Architecture
 
 ```mermaid
